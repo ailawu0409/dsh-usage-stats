@@ -4,9 +4,9 @@
  * Reads the profile's stored Session logs (read-only), folds every
  * `assistant/message` token usage into per-day/per-model buckets, and publishes
  * one small owner-only Remote that the Settings page calls. The same snapshot
- * carries a per-Session usage list limited to unarchived Sessions: the archive
- * set comes from the Workspace registry and the titles from the Session list's
- * projection hints, so neither the list nor its labels adds a log read.
+ * carries a per-Session usage list of every stored Session, archived ones
+ * included; titles come from the Session list's projection hints, so the labels
+ * add no log read.
  *
  * Node builtins are the only imports: a profile-installed bundle is linked from
  * this checkout and cannot resolve dsh's own packages. Session data therefore
@@ -15,8 +15,8 @@
  * Responsibilities:
  * - incremental scans keyed by the persistence `revision` (the documented
  *   change token for derived read-model caches);
- * - a durable per-session fold cache under `<profile>/plugin-state` that keeps
- *   the history of Sessions which are no longer stored;
+ * - a durable per-session fold cache under `<profile>/plugin-state`, pruned to
+ *   the Sessions the host still stores;
  * - aggregation into the wire snapshot the Client renders.
  */
 import { readFileSync } from 'node:fs'
@@ -28,9 +28,9 @@ const PACKAGE = 'dsh-usage-stats'
 const SERVICE = 'usageStats'
 const INVOCATION_ID = `${PACKAGE}#${SERVICE}/command`
 const CACHE_FILE = 'usage-stats-cache.json'
-const CACHE_VERSION = 3
+const CACHE_VERSION = 4
 /** Versions that can be read and migrated forward without a full re-read. */
-const CACHE_COMPATIBLE_VERSIONS = new Set([2, 3])
+const CACHE_COMPATIBLE_VERSIONS = new Set([2, 3, 4])
 const DAY_MS = 86_400_000
 const READ_CONCURRENCY = 4
 const SCAN_DEADLINE_MS = 120_000
@@ -193,8 +193,6 @@ function normalizeCacheEntry(raw) {
     tokens: finiteOr(raw.tokens, 0),
     day,
     dayTurns,
-    // Set once the Session leaves persistence; the fold still counts as history.
-    retiredAt: Number.isFinite(raw.retiredAt) && raw.retiredAt > 0 ? raw.retiredAt : null,
   }
 }
 
@@ -216,17 +214,16 @@ function normalizeCache(raw) {
 /**
  * Aggregate folded entries into the wire snapshot.
  *
- * The per-Session list exists only when the archive set is known: without it
- * the response must not claim that every listed Session is unarchived.
+ * Every cached entry describes a Session the host still stores, so the totals
+ * and the per-Session list cover archived and unarchived Sessions alike.
  *
  * @param {Record<string, object>} sessions cached entries keyed by Session id
- * @param {{today: string, skipped: number, total: number, truncated?: boolean, archived?: Set<string>, subagents?: Set<string>, titles?: Map<string, string|null>}} meta
+ * @param {{today: string, skipped: number, total: number, truncated?: boolean, subagents?: Set<string>, titles?: Map<string, string|null>}} meta
  */
 function aggregateStats(sessions, meta) {
   const daily = new Map()
   const models = new Map()
   const turns = new Map()
-  const archived = meta.archived instanceof Set ? meta.archived : null
   const subagents = meta.subagents instanceof Set ? meta.subagents : new Set()
   const titles = meta.titles instanceof Map ? meta.titles : new Map()
   /** Rows of the per-Session breakdown, before the wire cap. */
@@ -234,12 +231,9 @@ function aggregateStats(sessions, meta) {
   let tokens = 0
   let longestChatMs = 0
   let counted = 0
-  let retired = 0
 
   for (const [id, entry] of Object.entries(sessions)) {
     counted += 1
-    const gone = entry.retiredAt !== null && entry.retiredAt !== undefined
-    if (gone) retired += 1
     if (entry.activeMs > longestChatMs) longestChatMs = entry.activeMs
     for (const [key, count] of Object.entries(entry.dayTurns ?? {})) {
       if (!Number.isFinite(count) || count <= 0) continue
@@ -261,10 +255,9 @@ function aggregateStats(sessions, meta) {
       }
       if (lastDay === null || key > lastDay) lastDay = key
     }
-    // Removed Sessions keep counting in the totals, but they are not rows; the
-    // same goes for archived Sessions, subagent children (hidden from the
-    // Session list by the host) and Sessions that spent no tokens.
-    if (archived === null || gone || archived.has(id) || subagents.has(id) || sessionTokens <= 0) continue
+    // Subagent children are hidden from the Session list by the host, and a
+    // Session that spent no tokens has nothing to rank, so neither is a row.
+    if (subagents.has(id) || sessionTokens <= 0) continue
     const title = titles.get(id)
     perSession.push({
       id,
@@ -275,13 +268,11 @@ function aggregateStats(sessions, meta) {
   }
 
   perSession.sort((left, right) => right.tokens - left.tokens || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
-  const bySession = archived === null
-    ? undefined
-    : {
-        rows: perSession.slice(0, SESSION_LIST_LIMIT),
-        total: perSession.length,
-        truncated: perSession.length > SESSION_LIST_LIMIT,
-      }
+  const bySession = {
+    rows: perSession.slice(0, SESSION_LIST_LIMIT),
+    total: perSession.length,
+    truncated: perSession.length > SESSION_LIST_LIMIT,
+  }
 
   const dayKeys = [...daily.keys()].sort()
   const today = meta.today
@@ -320,11 +311,9 @@ function aggregateStats(sessions, meta) {
       total: meta.total,
       counted,
       skipped: meta.skipped,
-      // Sessions counted from a retained fold; they are no longer listed.
-      retired,
       truncated: meta.truncated === true,
     },
-    ...(bySession === undefined ? {} : { bySession }),
+    bySession,
     totals: {
       tokens,
       peakDay,
@@ -354,12 +343,6 @@ async function mapLimit(items, limit, run) {
   for (let index = 0; index < Math.min(limit, items.length); index += 1) workers.push(worker())
   await Promise.all(workers)
   return results
-}
-
-/** Whether a folded entry still contributes to any aggregate. */
-function contributes(entry) {
-  if (entry.tokens > 0 || entry.activeMs > 0) return true
-  return Object.keys(entry.day ?? {}).length > 0 || Object.keys(entry.dayTurns ?? {}).length > 0
 }
 
 /** Resolve the directory that owns plugin-owned durable state. */
@@ -435,31 +418,8 @@ export function apply(ctx) {
     await rename(temporary, cacheFile)
   }
 
-  /** Whether a missing archive set or Session titles were already reported. */
-  let archiveWarning = false
+  /** Whether missing Session titles were already reported. */
   let titleWarning = false
-
-  /**
-   * The registry-global archive set.
-   *
-   * Returns null when the Workspace registry is missing or not initialized:
-   * the per-Session list is then omitted instead of shown with the wrong
-   * membership. The failure is logged once, not on every scan.
-   */
-  function readArchivedSessionIds() {
-    try {
-      const registry = ctx.get('workspaceRegistry')
-      const ids = registry?.archivedSessionIds
-      if (!Array.isArray(ids)) throw new Error('the Workspace registry does not expose archivedSessionIds')
-      return new Set(ids.map((id) => String(id)))
-    } catch (error) {
-      if (!archiveWarning) {
-        archiveWarning = true
-        logger?.warn?.('usage-stats: archived Sessions are unavailable', messageOf(error))
-      }
-      return null
-    }
-  }
 
   /**
    * Titles of the Sessions the host lists, keyed by Session id.
@@ -544,8 +504,8 @@ export function apply(ctx) {
    * Scan every stored Session, re-reading only what changed, then aggregate.
    *
    * A Session that leaves the persistence listing (deleted, moved, or briefly
-   * unavailable) keeps its folded entry: the usage ledger must not shrink when
-   * the conversation it came from disappears.
+   * unavailable) is dropped with its folded entry: the statistics only cover
+   * the Sessions the host still stores.
    * @param {boolean} force re-read unchanged Sessions too
    */
   async function scan(force) {
@@ -559,8 +519,8 @@ export function apply(ctx) {
         return { error: { code: 'stats-unavailable', message: 'Session storage is unavailable' } }
       }
 
-      // The complete listing, even past MAX_SESSIONS: an entry that is still
-      // stored must never be mistaken for a removed one.
+      // The complete listing, even past MAX_SESSIONS: it decides which cached
+      // entries no longer exist, so the cap must not truncate it.
       const listed = new Map()
       for (const snapshot of snapshots) {
         const id = typeof snapshot?.header?.id === 'string' ? snapshot.header.id : ''
@@ -579,27 +539,12 @@ export function apply(ctx) {
       let skipped = 0
       let dirty = false
 
-      /** Reuse a cached fold for a Session that is listed again. */
-      const revive = (entry) => {
-        if (entry.retiredAt === null || entry.retiredAt === undefined) return entry
-        dirty = true
-        return { ...entry, retiredAt: null }
-      }
-
-      // Keep the history of Sessions that are no longer stored. Dropping them
-      // here is what made the totals shrink after a delete.
-      for (const [id, entry] of Object.entries(cache.sessions)) {
+      // A Session the host no longer stores is gone, not history: dropping its
+      // fold is what keeps deleted conversations out of the totals. The listing
+      // is authoritative, so an entry missing from it is never resurrected.
+      for (const id of Object.keys(cache.sessions)) {
         if (listed.has(id)) continue
-        if (!contributes(entry)) {
-          dirty = true
-          continue
-        }
-        if (entry.retiredAt === null || entry.retiredAt === undefined) {
-          next[id] = { ...entry, retiredAt: now }
-          dirty = true
-        } else {
-          next[id] = entry
-        }
+        dirty = true
       }
 
       let processed = 0
@@ -607,27 +552,27 @@ export function apply(ctx) {
         const cached = cache.sessions[id]
         if (processed >= MAX_SESSIONS) {
           // Over the cap: keep whatever history exists, but read no more.
-          if (cached !== undefined) next[id] = revive(cached)
+          if (cached !== undefined) next[id] = cached
           continue
         }
         processed += 1
         if (snapshot.formatStatus === 'migration-required') {
           // The last readable fold is still the best available number.
-          if (cached !== undefined) next[id] = revive(cached)
+          if (cached !== undefined) next[id] = cached
           else skipped += 1
           continue
         }
         const revision = typeof snapshot.revision === 'string' ? snapshot.revision : ''
         const sizeBytes = Number.isFinite(snapshot.sizeBytes) ? snapshot.sizeBytes : null
         if (!force && cacheHit(cached, revision, sizeBytes)) {
-          next[id] = revive(cached)
+          next[id] = cached
           continue
         }
         // A session that just failed is not retried on every scan; that kept
         // re-reading the same broken log and re-logging the same warning.
         const failedAt = failedSessions.get(id)
         if (!force && failedAt !== undefined && now - failedAt < FAILED_RETRY_MS) {
-          if (cached !== undefined) next[id] = revive(cached)
+          if (cached !== undefined) next[id] = cached
           else skipped += 1
           continue
         }
@@ -642,7 +587,7 @@ export function apply(ctx) {
           const entry = foldSession(header, read.events, read.inheritedEventCount)
           return {
             id: item.id,
-            entry: { ...entry, revision: item.revision, sizeBytes: item.sizeBytes, retiredAt: null },
+            entry: { ...entry, revision: item.revision, sizeBytes: item.sizeBytes },
           }
         } catch (error) {
           logger?.warn?.('usage-stats: session read failed', { sessionId: item.id, error: messageOf(error) })
@@ -661,7 +606,7 @@ export function apply(ctx) {
         // way the previous fold is kept, so one failed read cannot shrink the
         // totals.
         if (result?.aborted !== true) failedSessions.set(result.id, Date.now())
-        if (result?.cached !== undefined) next[result.id] = revive(result.cached)
+        if (result?.cached !== undefined) next[result.id] = result.cached
         else skipped += 1
       }
 
@@ -680,24 +625,13 @@ export function apply(ctx) {
       }
 
       const today = localDayKey(Date.now())
-      // The per-Session breakdown needs the registry's archive set: without it
-      // the list cannot honor "unarchived only", so it is left out instead.
-      const archived = readArchivedSessionIds()
       const subagents = new Set()
       for (const [id, snapshot] of listed) {
         if (snapshot?.header?.origin === 'subagent') subagents.add(id)
       }
-      const titles = archived === null || total === 0 ? new Map() : await readSessionTitles(controller.signal)
+      const titles = total === 0 ? new Map() : await readSessionTitles(controller.signal)
       return {
-        stats: aggregateStats(next, {
-          today,
-          skipped,
-          total,
-          truncated,
-          ...(archived === null ? {} : { archived }),
-          subagents,
-          titles,
-        }),
+        stats: aggregateStats(next, { today, skipped, total, truncated, subagents, titles }),
       }
     } catch (error) {
       logger?.warn?.('usage-stats: scan failed', error)
@@ -762,7 +696,7 @@ export function apply(ctx) {
             namespace: SERVICE,
             method: 'command',
             description:
-              'Usage statistics over stored Session logs: token totals, activity per day, chat duration, model share, and unarchived per-Session usage.',
+              'Usage statistics over stored Session logs: token totals, activity per day, chat duration, model share, and per-Session usage.',
             invocation: { kind: 'direct' },
             parameters: [
               {

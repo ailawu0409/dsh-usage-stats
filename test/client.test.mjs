@@ -125,7 +125,7 @@ assert.equal(helpers.sessionShareOf(10, 0), 0)
     totals: { tokens: 60, peakDay: '2026-11-03', peakTokens: 40, longestChatMs: 0 },
     daily: [],
     models: [],
-    sessions: { total: 2, counted: 2, skipped: 0, retired: 0, truncated: false },
+    sessions: { total: 2, counted: 2, skipped: 0, truncated: false },
     bySession: {
       rows: [
         { id: 'aaa11111', title: 'Alpha', tokens: 40, lastDay: '2026-11-03' },
@@ -139,11 +139,11 @@ assert.equal(helpers.sessionShareOf(10, 0), 0)
   const tree = JSON.stringify(card, (key, value) => (typeof value === 'function' ? '[fn]' : value))
   assert.equal(card.type, 'section')
   assert.ok(tree.includes('bySession.title'), 'the card carries its own title')
-  assert.ok(tree.includes('bySession.note'), 'the scope note explains the archive filter')
+  assert.ok(tree.includes('bySession.note'), 'the scope note explains the list scope')
   assert.ok(tree.includes('Alpha'))
   assert.ok(tree.includes('bySession.untitled · bbb22222'), 'an untitled Session falls back to its id')
   assert.ok(tree.includes('11月3日'), 'the last active day is formatted for the locale')
-  assert.ok(tree.includes('bySession.total(2)'), 'the card reports the unarchived total')
+  assert.ok(tree.includes('bySession.total(2)'), 'the card reports the session total')
   assert.equal(tree.includes('bySession.truncated'), false, 'no truncation note below the cap')
   assert.ok(tree.includes('%'), 'rows carry a usage bar')
 
@@ -154,7 +154,7 @@ assert.equal(helpers.sessionShareOf(10, 0), 0)
   const emptyTree = JSON.stringify(helpers.SessionUsageCard({ stats: emptyStats, chinese: true, t: sessionT }), (key, value) =>
     typeof value === 'function' ? '[fn]' : value,
   )
-  assert.ok(emptyTree.includes('bySession.empty'), 'an all-archived history shows the empty note')
+  assert.ok(emptyTree.includes('bySession.empty'), 'an empty list shows the empty note')
 }
 
 // --- heatmap ---------------------------------------------------------------
@@ -571,8 +571,8 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
   assert.ok(JSON.stringify(sparse, (key, value) => (typeof value === 'function' ? '[fn]' : value)).includes('us-root'))
 }
 
-// Removed sessions are called out, while the session count still covers every
-// counted session (current ones plus retained history).
+// The footer reports the stored sessions and any skipped ones; retained history
+// is gone from both the wire and the copy.
 {
   const t = (key, parameters) => (parameters === undefined ? key : `${key}(${Object.values(parameters).join(',')})`)
   const stats = {
@@ -580,24 +580,21 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
     totals: { tokens: 100, peakDay: '2026-11-03', peakTokens: 100, longestChatMs: 0 },
     daily: [{ day: '2026-11-03', tokens: 100, turns: 1, models: { m: 100 } }],
     models: [{ model: 'm', tokens: 100 }],
-    sessions: { total: 2, counted: 4, skipped: 0, retired: 2 },
+    sessions: { total: 4, counted: 3, skipped: 1 },
   }
-  const render = (sessions) =>
+  const tree = JSON.stringify(
     helpers.UsageStatsView({
-      useStats: (selector) => selector({ status: 'ready', stats: { ...stats, sessions }, error: null, busy: false }),
+      useStats: (selector) => selector({ status: 'ready', stats, error: null, busy: false }),
       useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
       useLocale: (selector) => selector({ active: 'zh' }),
       actions: { refresh: async () => {} },
       t,
-    })
-  const tree = JSON.stringify(render(stats.sessions), (key, value) => (typeof value === 'function' ? '[fn]' : value))
-  assert.ok(tree.includes('retained(2)'), 'the note names the retained sessions')
-  assert.ok(tree.includes('sessions(4)'), 'the session count covers current and retained sessions')
-  const liveTree = JSON.stringify(
-    render({ total: 2, counted: 2, skipped: 0 }),
+    }),
     (key, value) => (typeof value === 'function' ? '[fn]' : value),
   )
-  assert.equal(liveTree.includes('retained'), false, 'no retained note when every session is still listed')
+  assert.ok(tree.includes('sessions(3)'), 'the footer counts the stored sessions')
+  assert.ok(tree.includes('skipped(1)'), 'the footer reports skipped sessions')
+  assert.equal(tree.includes('retained'), false, 'retained history is no longer reported')
 }
 
 // The heatmap summary must count only the window the grid draws, not the whole

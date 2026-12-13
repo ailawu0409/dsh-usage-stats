@@ -64,12 +64,14 @@ function boot(sessions, options = {}) {
   const registered = []
   const cleanups = []
   const reads = []
+  const getCalls = []
   const snapshots = sessions.map((entry) => entry.snapshot)
   const byId = new Map(sessions.map((entry) => [entry.snapshot.header.id, entry]))
 
   const ctx = {
     baseUrl: options.stateDir,
     get(name) {
+      getCalls.push(name)
       switch (name) {
         case 'logger':
           return silentLogger
@@ -107,14 +109,6 @@ function boot(sessions, options = {}) {
               if (entry === undefined) throw new Error(`missing ${id}`)
               if (entry.fail) throw new Error(`unreadable ${id}`)
               return entry.read
-            },
-          }
-        case 'workspaceRegistry':
-          if (options.registryFails === true) throw new Error('registry unavailable')
-          if (options.noRegistry === true) return undefined
-          return {
-            get archivedSessionIds() {
-              return options.archived ?? []
             },
           }
         case 'sessionController':
@@ -159,6 +153,7 @@ function boot(sessions, options = {}) {
     service: provided.get('usageStats'),
     registered,
     reads,
+    getCalls,
     restore() {
       for (const cleanup of cleanups) {
         try {
@@ -303,7 +298,7 @@ assert.equal(localDayKey(first), '2026-11-01')
     { model: 'm2', tokens: 30 },
     { model: 'm1', tokens: 15 },
   ])
-  assert.deepEqual(aggregate.sessions, { total: 3, counted: 2, skipped: 1, retired: 0, truncated: false })
+  assert.deepEqual(aggregate.sessions, { total: 3, counted: 2, skipped: 1, truncated: false })
   assert.equal(aggregate.daily.length, 2)
   assert.deepEqual(
     aggregate.daily.map((entry) => [entry.day, entry.turns]),
@@ -319,30 +314,26 @@ assert.equal(localDayKey(first), '2026-11-01')
 }
 
 {
-  // A retained fold keeps counting even though its Session is gone.
+  // A fold counts only while its Session is stored: aggregateStats sums exactly
+  // the entries it receives and ships no retained-history counter.
   const aggregate = aggregateStats(
     {
       live: { activeMs: 5000, day: { '2026-11-01': { m1: 10 } }, dayTurns: { '2026-11-01': 1 } },
-      gone: { activeMs: 9000, day: { '2026-11-02': { m1: 40 } }, dayTurns: { '2026-11-02': 2 }, retiredAt: 123 },
     },
-    { today: '2026-11-02', skipped: 0, total: 1 },
+    { today: '2026-11-01', skipped: 0, total: 1 },
   )
-  assert.equal(aggregate.totals.tokens, 50)
-  assert.equal(aggregate.totals.peakDay, '2026-11-02')
-  assert.equal(aggregate.totals.peakTokens, 40)
-  assert.equal(aggregate.totals.longestChatMs, 9000, 'a removed Session keeps the longest chat')
-  assert.deepEqual(aggregate.models, [{ model: 'm1', tokens: 50 }])
-  assert.deepEqual(aggregate.sessions, { total: 1, counted: 2, skipped: 0, retired: 1, truncated: false })
+  assert.equal(aggregate.totals.tokens, 10)
+  assert.deepEqual(aggregate.sessions, { total: 1, counted: 1, skipped: 0, truncated: false })
+  assert.equal(Object.hasOwn(aggregate.sessions, 'retired'), false, 'no retained-history counter is shipped')
 }
 
 {
-  // The per-Session list is unarchived-only: archived and removed Sessions keep
-  // counting in the totals but never appear as rows. Rows carry trimmed titles.
+  // Archived Sessions are rows now: only subagent children and zero-token
+  // Sessions are excluded, and rows carry trimmed titles.
   const aggregate = aggregateStats(
     {
       alpha: { activeMs: 5000, day: { '2026-11-01': { m1: 10 }, '2026-11-02': { m1: 5 } }, dayTurns: {} },
       beta: { activeMs: 1000, day: { '2026-11-01': { m1: 40 } }, dayTurns: {} },
-      gone: { activeMs: 0, day: { '2026-11-03': { m1: 99 } }, dayTurns: {}, retiredAt: 5 },
       archived: { activeMs: 0, day: { '2026-11-01': { m1: 500 } }, dayTurns: {} },
       child: { activeMs: 0, day: { '2026-11-01': { m1: 77 } }, dayTurns: {} },
       blank: { activeMs: 2000, day: {}, dayTurns: {} },
@@ -350,8 +341,7 @@ assert.equal(localDayKey(first), '2026-11-01')
     {
       today: '2026-11-03',
       skipped: 0,
-      total: 6,
-      archived: new Set(['archived']),
+      total: 5,
       subagents: new Set(['child']),
       titles: new Map([
         ['beta', ' Bravo '],
@@ -360,23 +350,24 @@ assert.equal(localDayKey(first), '2026-11-01')
     },
   )
   assert.deepEqual(aggregate.bySession.rows, [
+    { id: 'archived', title: null, tokens: 500, lastDay: '2026-11-01' },
     { id: 'beta', title: 'Bravo', tokens: 40, lastDay: '2026-11-01' },
     { id: 'alpha', title: null, tokens: 15, lastDay: '2026-11-02' },
   ])
-  assert.equal(aggregate.bySession.total, 2)
+  assert.equal(aggregate.bySession.total, 3)
   assert.equal(aggregate.bySession.truncated, false)
-  assert.equal(aggregate.totals.tokens, 731, 'archived, subagent, and removed Sessions still count in the totals')
-  assert.equal(aggregate.sessions.retired, 1)
+  assert.equal(aggregate.totals.tokens, 632, 'archived and subagent usage counts in the totals')
+  assert.deepEqual(aggregate.sessions, { total: 5, counted: 5, skipped: 0, truncated: false })
 }
 
 {
-  // Titles cannot be fetched without the archive set; the response then omits
-  // the list instead of claiming every Session is unarchived.
+  // The per-Session list is always part of the response; it no longer needs an
+  // archive set to decide membership.
   const aggregate = aggregateStats(
     { a: { activeMs: 0, day: { '2026-11-01': { m: 1 } }, dayTurns: {} } },
     { today: '2026-11-01', skipped: 0, total: 1 },
   )
-  assert.equal(aggregate.bySession, undefined)
+  assert.deepEqual(aggregate.bySession.rows.map((row) => row.id), ['a'])
 }
 
 {
@@ -386,14 +377,14 @@ assert.equal(localDayKey(first), '2026-11-01')
     const id = `s${String(index).padStart(3, '0')}`
     sessions[id] = { activeMs: 0, day: { '2026-11-01': { m: index + 1 } }, dayTurns: {} }
   }
-  const aggregate = aggregateStats(sessions, { today: '2026-11-02', skipped: 0, total: 205, archived: new Set() })
+  const aggregate = aggregateStats(sessions, { today: '2026-11-02', skipped: 0, total: 205 })
   assert.equal(aggregate.bySession.rows.length, SESSION_LIST_LIMIT)
   assert.equal(aggregate.bySession.total, SESSION_LIST_LIMIT + 5)
   assert.equal(aggregate.bySession.truncated, true)
   assert.equal(aggregate.bySession.rows[0].tokens, SESSION_LIST_LIMIT + 5, 'rows are ordered by usage')
 }
 
-assert.equal(CACHE_VERSION, 3, 'the cache version changed when removed sessions started being retained')
+assert.equal(CACHE_VERSION, 4, 'the cache version changed when removed sessions stopped being retained')
 
 {
   const normalized = normalizeCache({
@@ -403,7 +394,7 @@ assert.equal(CACHE_VERSION, 3, 'the cache version changed when removed sessions 
   })
   assert.equal(normalized.sessions.a.day['2026-11-01'].m1, 3)
   assert.deepEqual(normalized.sessions.a.dayTurns, { '2026-11-01': 4 })
-  assert.equal(normalized.sessions.a.retiredAt, null, 'a current-version entry is live')
+  assert.equal(Object.hasOwn(normalized.sessions.a, 'retiredAt'), false, 'the retired marker is gone')
   // A v2 cache is migrated in place instead of being discarded.
   const migrated = normalizeCache({
     version: 2,
@@ -412,10 +403,15 @@ assert.equal(CACHE_VERSION, 3, 'the cache version changed when removed sessions 
   })
   assert.equal(migrated.version, CACHE_VERSION, 'a v2 cache migrates to the current version')
   assert.equal(migrated.sessions.a.day['2026-11-01'].m1, 3)
-  assert.equal(migrated.sessions.a.retiredAt, null)
-  // `retiredAt` survives normalization when valid and is dropped when not.
-  assert.equal(normalizeCache({ version: CACHE_VERSION, sessions: { a: { retiredAt: 123 } } }).sessions.a.retiredAt, 123)
-  assert.equal(normalizeCache({ version: CACHE_VERSION, sessions: { a: { retiredAt: -1 } } }).sessions.a.retiredAt, null)
+  // A v3 cache that still carries `retiredAt` is accepted and the marker dropped.
+  const v3 = normalizeCache({
+    version: 3,
+    generatedAt: 5,
+    sessions: { a: { revision: 'r', retiredAt: 123, day: { '2026-11-01': { m1: 3 } } } },
+  })
+  assert.equal(v3.version, CACHE_VERSION, 'a v3 cache migrates to the current version')
+  assert.equal(v3.sessions.a.day['2026-11-01'].m1, 3)
+  assert.equal(Object.hasOwn(v3.sessions.a, 'retiredAt'), false, 'a stale retained marker is ignored')
   // Wrong version, junk entries, and junk days are dropped.
   assert.deepEqual(normalizeCache({ version: 99, sessions: { a: {} } }).sessions, {})
   assert.deepEqual(normalizeCache({ version: 1, sessions: { a: {} } }).sessions, {}, 'the old cache version is discarded')
@@ -455,7 +451,7 @@ await withStateDir(async (stateDir) => {
       { model: 'group/m1', tokens: 310 },
       { model: 'group/m2', tokens: 50 },
     ])
-    assert.deepEqual(stats.sessions, { total: 5, counted: 3, skipped: 2, retired: 0, truncated: false })
+    assert.deepEqual(stats.sessions, { total: 5, counted: 3, skipped: 2, truncated: false })
     assert.equal(stats.daily.length, 2)
     assert.deepEqual(
       stats.daily.map((entry) => [entry.day, entry.turns]),
@@ -516,8 +512,8 @@ await withStateDir(async (stateDir) => {
   }
 })
 
-// A cache entry left behind by a deleted session keeps counting: deleting a
-// conversation must not rewrite its usage history.
+// A cache entry left behind by a deleted session is dropped: the statistics
+// only cover the Sessions the host still stores.
 await withStateDir(async (stateDir) => {
   await mkdir(join(stateDir, 'plugin-state'), { recursive: true })
   await writeFile(
@@ -532,18 +528,17 @@ await withStateDir(async (stateDir) => {
   const host = boot(corpus(), { stateDir })
   try {
     const result = await host.service.command({ action: 'getStats' })
-    assert.equal(result.stats.totals.tokens, 365, 'the removed session still counts')
-    assert.equal(result.stats.sessions.retired, 1)
+    assert.equal(result.stats.totals.tokens, 360, 'the removed session no longer counts')
+    assert.deepEqual(result.stats.sessions, { total: 5, counted: 3, skipped: 2, truncated: false })
     const cache = JSON.parse(await readFile(join(stateDir, 'plugin-state', 'usage-stats-cache.json'), 'utf8'))
-    assert.ok(cache.sessions.ghost !== undefined, 'the entry is retained')
-    assert.ok(Number.isFinite(cache.sessions.ghost.retiredAt), 'the entry is marked retired')
+    assert.equal(cache.sessions.ghost, undefined, 'the entry is dropped from the cache')
   } finally {
     host.restore()
   }
 })
 
-// Deleting a stored session between scans keeps its usage in the totals, and a
-// session that comes back is counted once and not re-read.
+// Deleting a stored session removes its usage from the totals; a session that
+// comes back is read afresh and counted once.
 await withStateDir(async (stateDir) => {
   const first = boot(corpus(), { stateDir })
   try {
@@ -557,12 +552,12 @@ await withStateDir(async (stateDir) => {
   const afterDelete = boot(reduced, { stateDir })
   try {
     const result = await afterDelete.service.command({ action: 'getStats' })
-    assert.equal(result.stats.totals.tokens, 360, 'deleting a session does not reduce the total')
-    assert.equal(result.stats.totals.peakTokens, 210, 'the deleted session keeps its peak day')
-    assert.deepEqual(result.stats.sessions, { total: 4, counted: 3, skipped: 2, retired: 1, truncated: false })
+    assert.equal(result.stats.totals.tokens, 160, 'deleting a session removes its usage')
+    assert.equal(result.stats.totals.peakTokens, 150, 'the deleted session no longer sets the peak')
+    assert.deepEqual(result.stats.sessions, { total: 4, counted: 2, skipped: 2, truncated: false })
     assert.deepEqual(afterDelete.reads, ['session-e'], 'the deleted session is not read')
     const cache = JSON.parse(await readFile(join(stateDir, 'plugin-state', 'usage-stats-cache.json'), 'utf8'))
-    assert.ok(Number.isFinite(cache.sessions['session-b'].retiredAt), 'the deleted session is retained')
+    assert.equal(cache.sessions['session-b'], undefined, 'the deleted session is dropped from the cache')
   } finally {
     afterDelete.restore()
   }
@@ -570,11 +565,8 @@ await withStateDir(async (stateDir) => {
   const revived = boot(corpus(), { stateDir })
   try {
     const result = await revived.service.command({ action: 'getStats' })
-    assert.equal(result.stats.totals.tokens, 360, 'the revived session is not counted twice')
-    assert.equal(result.stats.sessions.retired, 0)
-    assert.deepEqual(revived.reads, ['session-e'], 'an unchanged revived session is not re-read')
-    const cache = JSON.parse(await readFile(join(stateDir, 'plugin-state', 'usage-stats-cache.json'), 'utf8'))
-    assert.equal(cache.sessions['session-b'].retiredAt, null)
+    assert.equal(result.stats.totals.tokens, 360, 'the revived session is read once and not double counted')
+    assert.deepEqual([...revived.reads].sort(), ['session-b', 'session-e'], 'the revived session is read again')
   } finally {
     revived.restore()
   }
@@ -597,7 +589,7 @@ await withStateDir(async (stateDir) => {
   try {
     const result = await host.service.command({ action: 'getStats' })
     assert.equal(result.stats.totals.tokens, 360, 'a failed re-read keeps the last good fold')
-    assert.deepEqual(result.stats.sessions, { total: 5, counted: 3, skipped: 2, retired: 0, truncated: false })
+    assert.deepEqual(result.stats.sessions, { total: 5, counted: 3, skipped: 2, truncated: false })
     assert.deepEqual([...host.reads].sort(), ['session-a', 'session-e'], 'the changed session is retried')
   } finally {
     host.restore()
@@ -618,7 +610,7 @@ await withStateDir(async (stateDir) => {
   const host = boot(corpus(), { stateDir })
   try {
     const result = await host.service.command({ action: 'getStats' })
-    assert.equal(result.stats.sessions.retired, 0, 'a blank session leaves no history')
+    assert.equal(Object.hasOwn(result.stats.sessions, 'retired'), false, 'no retained-history counter')
     const cache = JSON.parse(await readFile(join(stateDir, 'plugin-state', 'usage-stats-cache.json'), 'utf8'))
     assert.equal(cache.sessions['session-blank'], undefined, 'the blank entry is dropped')
   } finally {
@@ -655,7 +647,7 @@ await withStateDir(async (stateDir) => {
     assert.deepEqual([...host.reads].sort(), ['session-b', 'session-c', 'session-e'], 'the cached v2 session is not re-read')
     const cache = JSON.parse(await readFile(join(stateDir, 'plugin-state', 'usage-stats-cache.json'), 'utf8'))
     assert.equal(cache.version, CACHE_VERSION)
-    assert.equal(cache.sessions['session-a'].retiredAt, null)
+    assert.equal(Object.hasOwn(cache.sessions['session-a'], 'retiredAt'), false, 'the retired marker is gone')
   } finally {
     host.restore()
   }
@@ -706,19 +698,19 @@ await withStateDir(async (stateDir) => {
   }
 })
 
-// The per-Session list follows the Workspace registry's archive set: archived
-// Sessions disappear from the rows while their usage keeps counting.
+// Archived Sessions are part of the list: the archive set no longer narrows it.
 await withStateDir(async (stateDir) => {
-  const host = boot(corpus(), { stateDir, archived: ['session-b'], titles: { 'session-a': 'Alpha chat' } })
+  const host = boot(corpus(), { stateDir, titles: { 'session-a': 'Alpha chat' } })
   try {
     const result = await host.service.command({ action: 'getStats' })
     assert.equal(result.error, undefined)
-    assert.equal(result.stats.totals.tokens, 360, 'archived usage still counts in the totals')
+    assert.equal(result.stats.totals.tokens, 360)
     assert.deepEqual(result.stats.bySession.rows, [
+      { id: 'session-b', title: null, tokens: 200, lastDay: '2026-11-02' },
       { id: 'session-a', title: 'Alpha chat', tokens: 150, lastDay: '2026-11-01' },
       { id: 'session-c', title: null, tokens: 10, lastDay: '2026-11-02' },
     ])
-    assert.equal(result.stats.bySession.total, 2)
+    assert.equal(result.stats.bySession.total, 3)
     assert.equal(result.stats.bySession.truncated, false)
   } finally {
     host.restore()
@@ -751,8 +743,7 @@ await withStateDir(async (stateDir) => {
   }
 })
 
-// A deleted Session leaves the per-Session list while its retained fold keeps
-// feeding the totals.
+// A deleted Session leaves both the list and the totals.
 await withStateDir(async (stateDir) => {
   const first = boot(corpus(), { stateDir, titles: { 'session-b': 'Beta' } })
   try {
@@ -765,8 +756,8 @@ await withStateDir(async (stateDir) => {
   const afterDelete = boot(reduced, { stateDir, titles: { 'session-b': 'Beta' } })
   try {
     const result = await afterDelete.service.command({ action: 'getStats' })
-    assert.equal(result.stats.totals.tokens, 360, 'the deleted Session still counts in the totals')
-    assert.equal(result.stats.sessions.retired, 1)
+    assert.equal(result.stats.totals.tokens, 160, 'the deleted Session no longer counts in the totals')
+    assert.equal(Object.hasOwn(result.stats.sessions, 'retired'), false)
     assert.deepEqual(
       result.stats.bySession.rows.map((row) => row.id),
       ['session-a', 'session-c'],
@@ -778,14 +769,15 @@ await withStateDir(async (stateDir) => {
   }
 })
 
-// An unavailable archive set omits the list instead of leaking archived rows.
+// The list no longer depends on the Workspace registry.
 await withStateDir(async (stateDir) => {
-  const host = boot(corpus(), { stateDir, registryFails: true })
+  const host = boot(corpus(), { stateDir })
   try {
     const result = await host.service.command({ action: 'getStats' })
-    assert.equal(result.error, undefined, 'an unavailable archive set does not fail the scan')
-    assert.equal(result.stats.bySession, undefined, 'the list is omitted rather than shown unfiltered')
+    assert.equal(result.error, undefined)
+    assert.equal(result.stats.bySession.rows.length, 3, 'the list is returned without an archive set')
     assert.equal(result.stats.totals.tokens, 360)
+    assert.equal(host.getCalls.includes('workspaceRegistry'), false, 'the registry is never consulted')
   } finally {
     host.restore()
   }

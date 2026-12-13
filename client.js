@@ -73,10 +73,10 @@ window.__ModuleLoader__.load({
       'models.other': '其他模型',
       'models.share': '{percent}%',
       'bySession.title': '会话用量',
-      'bySession.note': '仅显示未归档会话；已归档、已删除和子智能体会话不在此列表（其历史用量仍计入上方累计）。归档或删除后请点击刷新。',
-      'bySession.empty': '暂无未归档会话的用量记录。',
+      'bySession.note': '仅显示当前仍存在的会话（含已归档）；已删除和子智能体会话不在此列表。',
+      'bySession.empty': '暂无会话用量记录。',
       'bySession.untitled': '未命名会话',
-      'bySession.total': '共 {count} 个有使用量的未归档会话',
+      'bySession.total': '共 {count} 个有使用量的会话',
       'bySession.truncated': '仅显示用量最高的 {count} 个',
       'bySession.lastActive': '最近活跃',
       refresh: '刷新',
@@ -92,7 +92,6 @@ window.__ModuleLoader__.load({
       'skipped': '已跳过 {count} 个会话（无法读取或正在迁移）',
       'truncated': '会话过多，仅统计了前 {count} 个',
       'sessions': '共统计 {count} 个会话',
-      'retained': '其中 {count} 个会话已不在列表中，历史用量仍计入',
     }
 
     const en = {
@@ -131,10 +130,10 @@ window.__ModuleLoader__.load({
       'models.other': 'Other models',
       'models.share': '{percent}%',
       'bySession.title': 'Usage by session',
-      'bySession.note': 'Only unarchived sessions are listed; archived, deleted, and subagent sessions are excluded here though their history still counts in the totals above. Refresh after archiving or deleting.',
-      'bySession.empty': 'No usage from unarchived sessions yet.',
+      'bySession.note': 'Only Sessions that still exist are listed, archived ones included; deleted and subagent Sessions are not shown.',
+      'bySession.empty': 'No session usage to show yet.',
       'bySession.untitled': 'Untitled session',
-      'bySession.total': '{count} unarchived sessions with usage',
+      'bySession.total': '{count} sessions with usage',
       'bySession.truncated': 'showing the top {count} by usage',
       'bySession.lastActive': 'Last active',
       refresh: 'Refresh',
@@ -150,7 +149,6 @@ window.__ModuleLoader__.load({
       'skipped': 'Skipped {count} session(s) that could not be read',
       'truncated': 'Too many sessions; only the first {count} were counted',
       'sessions': 'Across {count} sessions',
-      'retained': 'Includes history from {count} session(s) no longer listed',
     }
 
     const CSS = `
@@ -1391,11 +1389,12 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Per-Session usage card: unarchived Sessions only, busiest first.
+     * Per-Session usage card: stored Sessions (archived ones included), busiest
+     * first.
      *
      * The Host half decides the membership; this card only renders the rows it
-     * receives and explains the scope, so a missing `bySession` (older Host or
-     * an unavailable archive set) simply removes the card.
+     * receives and explains the scope, so a missing `bySession` (an older Host)
+     * simply removes the card.
      */
     function SessionUsageCard(props) {
       const { stats, chinese, t } = props
@@ -1597,7 +1596,6 @@ window.__ModuleLoader__.load({
           { className: 'us-note' },
           [
             t('sessions', { count: stats.sessions.counted }),
-            stats.sessions.retired > 0 ? t('retained', { count: stats.sessions.retired }) : null,
             stats.sessions.skipped > 0 ? t('skipped', { count: stats.sessions.skipped }) : null,
             stats.sessions.truncated === true ? t('truncated', { count: stats.sessions.counted }) : null,
             t('page.source'),
