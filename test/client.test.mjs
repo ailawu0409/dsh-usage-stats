@@ -458,7 +458,7 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
   const t = (key, parameters) => (parameters === undefined ? key : `${key}(${Object.values(parameters).join(',')})`)
   const page = helpers.UsageStatsView({
     useStats: (selector) => selector({ status: 'ready', stats, error: null, busy: false }),
-    useColorScheme: (selector) => selector({ scheme: 'dark' }),
+    useTheme: (selector) => selector({ active: { colorScheme: 'dark' } }),
     useLocale: (selector) => selector({ active: 'zh' }),
     actions: { refresh: async () => {} },
     t,
@@ -563,7 +563,7 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
         error: null,
         busy: false,
       }),
-    useColorScheme: (selector) => selector({ scheme: 'light' }),
+    useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
     useLocale: (selector) => selector({ active: 'en' }),
     actions: { refresh: async () => {} },
     t,
@@ -585,7 +585,7 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
   const render = (sessions) =>
     helpers.UsageStatsView({
       useStats: (selector) => selector({ status: 'ready', stats: { ...stats, sessions }, error: null, busy: false }),
-      useColorScheme: (selector) => selector({ scheme: 'light' }),
+      useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
       useLocale: (selector) => selector({ active: 'zh' }),
       actions: { refresh: async () => {} },
       t,
@@ -637,7 +637,7 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
   }
   const withData = helpers.UsageStatsView({
     useStats: (selector) => selector({ status: 'error', stats, error: 'boom', busy: false }),
-    useColorScheme: (selector) => selector({ scheme: 'light' }),
+    useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
     useLocale: (selector) => selector({ active: 'zh' }),
     actions: { refresh: async () => {} },
     t,
@@ -652,7 +652,7 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
 
   const withoutData = helpers.UsageStatsView({
     useStats: (selector) => selector({ status: 'error', stats: null, error: 'boom', busy: false }),
-    useColorScheme: (selector) => selector({ scheme: 'light' }),
+    useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
     useLocale: (selector) => selector({ active: 'zh' }),
     actions: { refresh: async () => {} },
     t,
@@ -689,7 +689,7 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
   }
   const page = helpers.UsageStatsView({
     useStats: (selector) => selector({ status: 'ready', stats, error: null, busy: false }),
-    useColorScheme: (selector) => selector({ scheme: 'light' }),
+    useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
     useLocale: (selector) => selector({ active: 'zh' }),
     actions: { refresh: async () => {} },
     t,
@@ -799,7 +799,6 @@ assert.equal(helpers.clampTipX(40, 200, 260), 100, 'a narrow container centers t
   assert.equal(zhKeys.includes('page.scopeHint'), false)
 }
 
-const events = []
 const localeRegistrations = []
 const mountCalls = []
 const slotInjections = []
@@ -851,14 +850,7 @@ const locale = {
 
 const ctx = {
   locale,
-  on(name, listener) {
-    events.push({ name, listener })
-    return () => {}
-  },
   get(name) {
-    if (name === 'theme') {
-      return { getTheme: () => ({ active: { colorScheme: 'dark' } }) }
-    }
     if (name === 'remote.usageStats') {
       return {
         async command(request) {
@@ -906,9 +898,6 @@ assert.equal(localeRegistrations[0].dictionaries.zh['page.scope'], undefined, 't
 assert.equal(localeRegistrations[0].dictionaries.en['page.scope'], undefined)
 assert.equal(localeRegistrations[0].dictionaries.zh['page.scopeHint'], undefined)
 
-assert.equal(events.length, 1)
-assert.equal(events[0].name, 'theme/change')
-
 assert.equal(mountCalls.length, 1)
 assert.equal(mountCalls[0].package, 'dsh-usage-stats')
 assert.equal(mountCalls[0].descriptors.length, 1)
@@ -934,12 +923,12 @@ assert.equal(section.label(), 'usage-stats:nav')
 const injected = section.inject()
 assert.equal(typeof injected.actions.refresh, 'function')
 // The slot turns `hooks` into `use<Name>` selector hooks, so the keys are the
-// hook names the component destructures from props.
-assert.deepEqual(Object.keys(injected.hooks).sort(), ['colorScheme', 'locale', 'stats'])
+// hook names the component destructures from props. The theme is no longer a
+// private hook: it arrives through the framework `useTheme` standard prop.
+assert.deepEqual(Object.keys(injected.hooks).sort(), ['locale', 'stats'])
 assert.equal(typeof injected.hooks.stats.getSnapshot, 'function')
 assert.equal(injected.hooks.stats.getSnapshot().status, 'ready')
 assert.equal(injected.hooks.stats.getSnapshot().stats.totals.tokens, 100)
-assert.equal(injected.hooks.colorScheme.getSnapshot().scheme, 'dark')
 assert.equal(typeof injected.hooks.locale.getSnapshot, 'function')
 assert.equal(injected.hooks.locale.getSnapshot().active, 'zh')
 assert.equal(typeof sectionRegistration.component, 'function')
@@ -952,14 +941,15 @@ assert.equal(iconRegistration.component, helpers.SectionNavIcon)
 await injected.actions.refresh()
 assert.deepEqual(requests, [{ action: 'getStats' }, { action: 'refresh' }])
 
-// Regression: the view must read the injected `use<Name>` hooks from props. It
-// used to read `props.hooks.*`, which is undefined and crashed the section (the
-// boundary then showed "使用统计加载失败").
+// Regression: the view must read the injected `use<Name>` hooks and the
+// framework `useTheme` standard prop from props. It used to read
+// `props.hooks.*`, which is undefined and crashed the section (the boundary
+// then showed "使用统计加载失败").
 {
   const snapshot = injected.hooks.stats.getSnapshot()
   const view = helpers.UsageStatsView({
     useStats: (selector) => selector(snapshot),
-    useColorScheme: (selector) => selector({ scheme: 'dark' }),
+    useTheme: (selector) => selector({ active: { colorScheme: 'dark' } }),
     useLocale: (selector) => selector({ active: 'zh' }),
     actions: injected.actions,
     t: (key, parameters) => (parameters === undefined ? key : `${key}(${JSON.stringify(parameters)})`),
@@ -996,7 +986,7 @@ assert.deepEqual(requests, [{ action: 'getStats' }, { action: 'refresh' }])
   const render = (localeSnapshot) => JSON.stringify(
     helpers.UsageStatsView({
       useStats: (selector) => selector({ status: 'ready', stats: localizedStats, error: null, busy: false }),
-      useColorScheme: (selector) => selector({ scheme: 'light' }),
+      useTheme: (selector) => selector({ active: { colorScheme: 'light' } }),
       useLocale: (selector) => selector(localeSnapshot),
       actions: { refresh: async () => {} },
       t: (key) => key,
@@ -1008,7 +998,8 @@ assert.deepEqual(requests, [{ action: 'getStats' }, { action: 'refresh' }])
   assert.ok(render({ active: 'zh-CN' }).includes('\"亿\"'), 'Chinese locale uses 亿 units')
 }
 
-// A missing hook degrades to the error card instead of crashing.
+// Missing standard props and hooks degrade to the light error card instead of
+// crashing; `useTheme` and `useLocale` are absent in this render.
 {
   const view = helpers.UsageStatsView({
     actions: injected.actions,

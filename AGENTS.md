@@ -63,8 +63,8 @@ npm pack --dry-run  # 检查实际发布内容
 
 - **Host**：`inject = ['typert']`；`ctx.provide('usageStats', { command })`；Typert invocation id 为 `dsh-usage-stats#usageStats/command`；action 为 `getStats`（可带 `force`）与 `refresh`；错误码为 `bad-request`、`stats-unavailable`、`scan-failed`。Typert 不可用时服务仍会提供，但设置页无法加载。
 - **Client**：入口必须是 `window.__ModuleLoader__.load({ id: 'dsh-usage-stats', factory(require) { ... } })`，只 `require('react')`；`inject = ['slots', 'locale', 'remote', 'typert']`；用 `ctx.remote.$mount()` 注册同一 invocation（strict codec），通过 `ctx.get('remote.usageStats').command()` 调用。
-- **Slots**：`settings.section`（id `usage-stats`、order 101、locale `usage-stats`）返回 `actions.refresh` 与 `hooks: { stats, colorScheme, locale }`；`settings.section.icon` 使用同一 id，只画柱状图图标，不修改宿主 DOM。
-- **主题与国际化**：主题取 `ctx.get('theme').getTheme().active.colorScheme`，取不到回退 `light`；文案用 `ctx.locale.register('usage-stats', { zh, en })` 注册、`ctx.locale.bind('usage-stats')` 绑定。
+- **Slots**：`settings.section`（id `usage-stats`、order 101、locale `usage-stats`）返回 `actions.refresh` 与 `hooks: { stats, locale }`；`settings.section.icon` 使用同一 id，只画柱状图图标，不修改宿主 DOM。
+- **主题与国际化**：主题取 Slot 的 `useTheme` 标准 prop 的 `active.colorScheme`，取不到回退 `light`；文案用 `ctx.locale.register('usage-stats', { zh, en })` 注册、`ctx.locale.bind('usage-stats')` 绑定。
 
 ## 不能破坏的行为
 
@@ -95,7 +95,7 @@ npm pack --dry-run  # 检查实际发布内容
 ## 测试
 
 - `test/host.test.mjs` 是独立 `node:assert/strict` 脚本：`boot(sessions, options)` 构造假 Cordis 上下文与假服务，`withStateDir()` 用 `mkdtemp` 与 `DSH_PROFILE_DIR` 隔离状态目录。新增行为先加 `testX()`，再把它加入底部 `tests` 数组。
-- `test/client.test.mjs` 在导入前 mock `globalThis.window.__ModuleLoader__`，用最小 `ReactStub` 执行 `plugin.apply(ctx)`；`plugin.__test` 暴露纯 helper。测试覆盖注册契约、主题事件、字典一致性、CSS token 与关键组件渲染；修改 helper 时同步更新 `__test` 与断言。
+- `test/client.test.mjs` 在导入前 mock `globalThis.window.__ModuleLoader__`，用最小 `ReactStub` 执行 `plugin.apply(ctx)`；`plugin.__test` 暴露纯 helper。测试覆盖注册契约、主题标准 prop、字典一致性、CSS token 与关键组件渲染；修改 helper 时同步更新 `__test` 与断言。
 - 任何行为变化都必须有回归测试；禁止只改断言掩盖回归；测试只用合成数据，不得读取真实会话、DSH profile、日志、凭据或个人信息。
 
 ## 开发规范

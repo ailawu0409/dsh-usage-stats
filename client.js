@@ -296,9 +296,9 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Fallbacks used only if the slot stops supplying the injected hooks. */
+    /** Fallbacks used only if the slot stops supplying the standard props or injected hooks. */
     const MISSING_STATS = Object.freeze({ status: 'error', stats: null, error: null, busy: false })
-    const MISSING_THEME = Object.freeze({ scheme: 'light' })
+    const MISSING_THEME = Object.freeze({ active: Object.freeze({ colorScheme: 'light' }) })
     const MISSING_LOCALE = Object.freeze({ active: 'zh' })
 
     /** Measure an element's content width; returns [ref, width]. */
@@ -1467,16 +1467,16 @@ window.__ModuleLoader__.load({
 
     /** Full page. */
     function UsageStatsView(props) {
-      // The slot turns `inject()`'s `hooks` map into `use<Name>` selector hooks.
+      // `useTheme` is the framework standard prop; `hooks` still supplies `use<Name>`.
       const useStats = typeof props.useStats === 'function' ? props.useStats : () => MISSING_STATS
-      const useColorScheme = typeof props.useColorScheme === 'function' ? props.useColorScheme : () => MISSING_THEME
+      const useTheme = typeof props.useTheme === 'function' ? props.useTheme : () => MISSING_THEME
       const useLocale = typeof props.useLocale === 'function' ? props.useLocale : () => MISSING_LOCALE
       const actions = props.actions
       const t = typeof props.t === 'function' ? props.t : (key) => key
       const snapshot = useStats((value) => value)
-      const themeSnapshot = useColorScheme((value) => value)
+      const themeSnapshot = useTheme((value) => value)
       const localeSnapshot = useLocale((value) => value)
-      const scheme = themeSnapshot?.scheme === 'dark' ? 'dark' : 'light'
+      const scheme = themeSnapshot?.active?.colorScheme === 'dark' ? 'dark' : 'light'
       const chinese = isChinese(localeSnapshot)
       const [rangeDays, setRangeDays] = React.useState(7)
       const stats = snapshot.stats
@@ -1659,18 +1659,9 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       const store = createSnapshotStore({ status: 'loading', stats: null, error: null, busy: false })
-      const themeStore = createSnapshotStore({ scheme: readScheme(ctx) })
 
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'usage-stats: dictionaries')
       const t = ctx.locale.bind(NS)
-
-      ctx.effect(
-        () =>
-          ctx.on('theme/change', () => {
-            themeStore.set({ scheme: readScheme(ctx) })
-          }),
-        'usage-stats: theme',
-      )
 
       async function callRemote(request) {
         const remote = ctx.get('remote.usageStats')
@@ -1775,7 +1766,7 @@ window.__ModuleLoader__.load({
             locale: NS,
             inject: () => ({
               actions,
-              hooks: { stats: store, colorScheme: themeStore, locale: ctx.locale },
+              hooks: { stats: store, locale: ctx.locale },
             }),
           },
           UsageStatsSection,
@@ -1787,18 +1778,6 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('settings.section.icon', () =>
         ctx.slots.register({ name: 'settings.section.icon', id: SECTION_ID }, SectionNavIcon),
       )
-    }
-
-    /** Current color scheme, tolerating a missing theme service. */
-    function readScheme(ctx) {
-      try {
-        const theme = ctx.get('theme')
-        const snapshot = theme?.getTheme?.()
-        const scheme = snapshot?.active?.colorScheme
-        return scheme === 'dark' ? 'dark' : 'light'
-      } catch {
-        return 'light'
-      }
     }
 
     return {

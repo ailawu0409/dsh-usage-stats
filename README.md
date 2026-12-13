@@ -8,7 +8,7 @@ A community plugin for DeepSeek Harness that adds a **Usage Statistics** section
 
 > **Unofficial plugin:** Not affiliated with or endorsed by DeepSeek. DSH extension APIs may change between releases.
 >
-> **Version note:** the version in `package.json` (currently `0.3.2`) is the plugin version, not the host version. The manifest declares no host version constraint, so the compatibility notes below are advisory.
+> **Version note:** the version in `package.json` (currently `0.3.3`) is the plugin version, not the host version. The manifest declares no host version constraint, so the compatibility notes below are advisory.
 
 ## Features
 
@@ -22,10 +22,10 @@ A community plugin for DeepSeek Harness that adds a **Usage Statistics** section
 
 ## Compatibility
 
-- Verified against DeepSeek Harness `0.2.2-rc.5` (desktop). The plugin relies only on contracts that are unchanged since `0.2.2-rc.1`, so rc.1 through rc.4 are expected to behave the same; `0.2.2-rc.5` or newer is recommended.
+- Verified against DeepSeek Harness `0.3.0-rc.1` (desktop); that release or newer is recommended. Light and dark presentation comes from the host's `useTheme` slot prop and falls back to light when the host does not supply it.
 - The per-session card needs the host Workspace registry (archive state) and the session-list service (titles); without them the card or the titles are unavailable, but the other statistics still work. Settings navigation icons need DSH 0.2.2 or newer; older hosts show the default gear without error.
-- Node.js 22 or newer is required for local development and tests; there are no third-party runtime dependencies and no build step.
-- The Settings UI is available in English and Chinese; other host languages fall back to English for this plugin.
+- The host requires Node.js 24.22.3 or newer in the 24.x line, or Node.js 26.13.1 or newer; the plugin's own development and tests still run on Node.js 22 or newer. There are no third-party runtime dependencies and no build step.
+- The Settings UI is available in English and Chinese. DSH ships eight interface languages (zh, en, ja, es, fr, de, ru, pt); the other six fall back to English for this plugin.
 
 ## Install
 
@@ -40,7 +40,7 @@ dsh plugin --profile desktop add github:ailawu0409/dsh-usage-stats
 To install a specific release, use its tag, for example:
 
 ```sh
-dsh plugin --profile desktop add github:ailawu0409/dsh-usage-stats#v0.3.2
+dsh plugin --profile desktop add github:ailawu0409/dsh-usage-stats#v0.3.3
 ```
 
 For local development, link the package directory into the profile:
