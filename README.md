@@ -8,7 +8,7 @@ A community plugin for DeepSeek Harness that adds a **Usage Statistics** section
 
 > **Unofficial plugin:** Not affiliated with or endorsed by DeepSeek. DSH extension APIs may change between releases.
 >
-> **Version note:** the version in `package.json` (currently `0.4.2`) is the plugin version, not the host version. The manifest declares no host version constraint, so the compatibility notes below are advisory.
+> **Version note:** the version in `package.json` (currently `0.4.3`) is the plugin version, not the host version. The manifest declares no host version constraint, so the compatibility notes below are advisory.
 
 ## Features
 
@@ -22,7 +22,7 @@ A community plugin for DeepSeek Harness that adds a **Usage Statistics** section
 
 ## Compatibility
 
-- Verified against DeepSeek Harness `0.3.0-rc.3` (desktop); that release or newer is recommended. Light and dark presentation comes from the host's `useTheme` slot prop and falls back to light when the host does not supply it.
+- Verified against DeepSeek Harness `0.3.0-rc.4` (desktop); that release or newer is recommended. Light and dark presentation comes from the host's `useTheme` slot prop and falls back to light when the host does not supply it.
 - Per-session titles come from the host's session-list service; when it is unavailable titles fall back to the short id and the other statistics still work. Settings navigation icons need DSH 0.2.2 or newer; older hosts show the default gear without error.
 - The host requires Node.js 24.22.3 or newer in the 24.x line, or Node.js 26.13.1 or newer; the plugin's own development and tests still run on Node.js 22 or newer. There are no third-party runtime dependencies and no build step.
 - The Settings UI is available in English and Chinese. DSH ships eight interface languages (zh, en, ja, es, fr, de, ru, pt); the other six fall back to English for this plugin.
@@ -40,7 +40,7 @@ dsh plugin --profile desktop add github:ailawu0409/dsh-usage-stats
 To install a specific release, use its tag, for example:
 
 ```sh
-dsh plugin --profile desktop add github:ailawu0409/dsh-usage-stats#v0.4.2
+dsh plugin --profile desktop add github:ailawu0409/dsh-usage-stats#v0.4.3
 ```
 
 For local development, link the package directory into the profile:
